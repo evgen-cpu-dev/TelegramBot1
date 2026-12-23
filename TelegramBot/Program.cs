@@ -1,37 +1,88 @@
-﻿// See https://aka.ms/new-console-template for more information
+﻿using DotNetEnv;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+using System.Text;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
-//using System.Text.Json;
-using Newtonsoft.Json;
-using System.Text;
 using TelegramBot;
 
-string botToken = "8097961735:AAFJ1QU1s_FYWd26xBWXyQJdUpAJz-NqwTE";
-using CancellationTokenSource cts = new();
-CancellationToken token = cts.Token;
-var botWeather = new TelegramBotClient(botToken);
-await botWeather.DeleteWebhookAsync();
-var botUser = await botWeather.GetMe();
-botWeather.StartReceiving(
-    updateHandler: HandleUpdateAsync,
-    errorHandler: HandlePollingErrorAsync,
-    cancellationToken: token
-);
-
 Console.OutputEncoding = Encoding.UTF8;
-Console.WriteLine($"Бот {botUser.Username} запущено");
-Console.WriteLine("Натисніть Enter для завершення роботи.");
-Console.ReadLine();
-cts.Cancel();
 
-async Task HandleUpdateAsync(ITelegramBotClient botClient, Update update, CancellationToken cancellationToken)
+
+if (File.Exists(".env"))
 {
-    try
+    Env.Load();
+}
+
+string botToken = Environment.GetEnvironmentVariable("TELEGRAM_BOT_TOKEN")
+    ?? throw new InvalidOperationException("Не задано змінну середовища TELEGRAM_BOT_TOKEN");
+
+string weatherApiKey = Environment.GetEnvironmentVariable("OPENWEATHER_API_KEY")
+    ?? throw new InvalidOperationException("Не задано змінну середовища OPENWEATHER_API_KEY");
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Реєструємо ключі та сервіс бота у DI-контейнері
+builder.Services.AddSingleton(new BotOptions(botToken, weatherApiKey));
+builder.Services.AddHttpClient();
+builder.Services.AddHostedService<WeatherBotService>();
+
+var app = builder.Build();
+
+// Ендпоінт перевірки стану для Render
+app.MapGet("/health", () => Results.Ok("OK"));
+
+var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
+app.Run($"http://0.0.0.0:{port}");
+
+public record BotOptions(string BotToken, string WeatherApiKey);
+
+public class WeatherBotService : BackgroundService
+{
+    private readonly BotOptions _options;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILogger<WeatherBotService> _logger;
+
+    public WeatherBotService(
+        BotOptions options,
+        IHttpClientFactory httpClientFactory,
+        ILogger<WeatherBotService> logger)
     {
-        if (update.Message is { } message)
+        _options = options;
+        _httpClientFactory = httpClientFactory;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var botClient = new TelegramBotClient(_options.BotToken);
+
+        await botClient.DeleteWebhookAsync(cancellationToken: stoppingToken);
+        var botUser = await botClient.GetMe(cancellationToken: stoppingToken);
+        _logger.LogInformation("Бот @{Username} запущено", botUser.Username);
+
+        // Запускаємо polling із токеном зупинки stoppingToken (без Console.ReadLine!)
+        botClient.StartReceiving(
+            updateHandler: HandleUpdateAsync,
+            errorHandler: HandlePollingErrorAsync,
+            cancellationToken: stoppingToken
+        );
+
+        // Тримаємо фоновий сервіс активним, поки застосунок не зупинять
+        await Task.Delay(Timeout.Infinite, stoppingToken);
+    }
+
+    private async Task HandleUpdateAsync(ITelegramBotClient botClient, Update update, CancellationToken cancellationToken)
+    {
+        try
         {
+            if (update.Message is not { } message)
+                return;
+
             switch (message.Type)
             {
                 case MessageType.Text:
@@ -43,111 +94,234 @@ async Task HandleUpdateAsync(ITelegramBotClient botClient, Update update, Cancel
                     break;
             }
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Помилка в обробці оновлення");
+        }
     }
-    catch (Exception ex)
+
+    private async Task HandleTextMessage(ITelegramBotClient botClient, Message message, CancellationToken cancellationToken)
     {
-        Console.WriteLine($"Помилка в обробці оновлення: {ex.Message}");
-    }
-}
+        switch (message.Text?.ToLower())
+        {
+            case "/start":
+                await botClient.SendTextMessageAsync(
+                    chatId: message.Chat.Id,
+                    text: "Привіт! Я бот для отримання прогнозу погоди.\n" +
+                          "Надішліть своє розташування:\n" +
+                          "/weather - отримати прогноз погоди\n" +
+                          "/help - допомога.",
+                    cancellationToken: cancellationToken
+                );
+                break;
 
-async Task HandleTextMessage(ITelegramBotClient botClient, Message message, CancellationToken cancellationToken)
-{
-    switch (message.Text!.ToLower())
+            case "/weather":
+                ReplyKeyboardMarkup keyboardMarkup = new(
+                    KeyboardButton.WithRequestLocation("Надіслати розташування"))
+                {
+                    ResizeKeyboard = true
+                };
+                await botClient.SendTextMessageAsync(
+                    chatId: message.Chat.Id,
+                    text: "Надішліть свої геодані для отримання прогнозу погоди.",
+                    replyMarkup: keyboardMarkup,
+                    cancellationToken: cancellationToken
+                );
+                break;
+
+            case "/help":
+                await botClient.SendTextMessageAsync(
+                    chatId: message.Chat.Id,
+                    text: "Я бот для отримання прогнозу погоди за вашим розташуванням.\n" +
+                          "Використовуйте команду /weather, щоб почати.",
+                    cancellationToken: cancellationToken
+                );
+                break;
+
+            default:
+                await botClient.SendTextMessageAsync(
+                    chatId: message.Chat.Id,
+                    text: "Невідома команда. Спробуйте /start або /help.",
+                    cancellationToken: cancellationToken
+                );
+                break;
+        }
+    }
+
+    private async Task HandleLocationMessage(ITelegramBotClient botClient, Message message, CancellationToken cancellationToken)
     {
-        case "/start":
-            await botClient.SendTextMessageAsync(
-                chatId: message.Chat.Id,
-                text: "Привіт! Я бот для отримання прогнозу погоди.\n" +
-                      "Надішліть своє розташування:\n" +
-                      "/weather - отримати прогноз погоди\n" +
-                      "/help - допомога.",
-                cancellationToken: cancellationToken
-            );
-            break;
+        if (message.Location is null)
+            return;
 
-        case "/weather":
-            ReplyKeyboardMarkup keyboardMarkup = new(
-                KeyboardButton.WithRequestLocation("Надіслати розташування"))
-            {
-                ResizeKeyboard = true
-            };
-            await botClient.SendTextMessageAsync(
-                chatId: message.Chat.Id,
-                text: "Надішліть свої геодані для отримання прогнозу погоди.",
-                replyMarkup: keyboardMarkup,
-                cancellationToken: cancellationToken
-            );
-            break;
-
-        case "/help":
-            await botClient.SendTextMessageAsync(
-                chatId: message.Chat.Id,
-                text: "Я бот для отримання прогнозу погоди за вашим розташуванням.\n" +
-                      "Використовуйте команду /weather, щоб почати.",
-                cancellationToken: cancellationToken
-            );
-            break;
-
-        default:
-            await botClient.SendTextMessageAsync(
-                chatId: message.Chat.Id,
-                text: "Невідома команда. Спробуйте /start або /help.",
-                cancellationToken: cancellationToken
-            );
-            break;
+        string weatherData = await GetWeatherForecast(message.Location.Latitude, message.Location.Longitude, cancellationToken);
+        await botClient.SendTextMessageAsync(
+            chatId: message.Chat.Id,
+            text: weatherData,
+            cancellationToken: cancellationToken
+        );
     }
-}
 
-async Task HandleLocationMessage(ITelegramBotClient botClient, Message message, CancellationToken cancellationToken)
-{
-    if (message.Location is null)
-        return;
-
-    string weatherData = await GetWeatherForecast(message.Location.Latitude, message.Location.Longitude);
-    await botClient.SendTextMessageAsync(
-        chatId: message.Chat.Id,
-        text: weatherData,
-        cancellationToken: cancellationToken
-    );
-}
-
-async Task<string> GetWeatherForecast(double lat, double lon)
-{
-    string apiKey = "92935eec08b5c63bb765efa3cd1ffaa1";
-    string url = $"https://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={apiKey}&lang=uk&units=metric";
-
-    using HttpClient client = new();
-    HttpResponseMessage responseMessage = await client.GetAsync(url);
-
-    if (!responseMessage.IsSuccessStatusCode)
-        return "Не вдалося отримати прогноз погоди. Спробуйте пізніше.";
-
-    string body = await responseMessage.Content.ReadAsStringAsync();
-
-    try
+    private async Task<string> GetWeatherForecast(double lat, double lon, CancellationToken cancellationToken)
     {
-        var weather = JsonConvert.DeserializeObject<WeatherDetails>(body);
+        string url = $"https://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={_options.WeatherApiKey}&lang=uk&units=metric";
 
-        if (weather is null)
-            throw new Exception("Відповідь сервера порожня.");
+        using HttpClient client = _httpClientFactory.CreateClient();
+        HttpResponseMessage responseMessage = await client.GetAsync(url, cancellationToken);
 
-        return $"Поточна погода:\n" +
-               $"Температура: {weather.Main.Temp} °C\n" +
-               $"Вологість: {weather.Main.Humidity}%\n" +
-               $"Опис: {weather.Weather.FirstOrDefault()?.Description}";
+        if (!responseMessage.IsSuccessStatusCode)
+            return "Не вдалося отримати прогноз погоди. Спробуйте пізніше.";
+
+        string body = await responseMessage.Content.ReadAsStringAsync(cancellationToken);
+
+        try
+        {
+            var weather = JsonConvert.DeserializeObject<WeatherDetails>(body);
+
+            if (weather is null)
+                throw new Exception("Відповідь сервера порожня.");
+
+            return $"Поточна погода:\n" +
+                   $"Температура: {weather.Main.Temp} °C\n" +
+                   $"Вологість: {weather.Main.Humidity}%\n" +
+                   $"Опис: {weather.Weather.FirstOrDefault()?.Description}";
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex, "Помилка десеріалізації JSON");
+            return "Сталася помилка при обробці відповіді сервера.";
+        }
     }
-    catch (JsonException ex)
+
+    private Task HandlePollingErrorAsync(ITelegramBotClient botClient, Exception exception, CancellationToken cancellationToken)
     {
-        Console.WriteLine($"Помилка десеріалізації JSON: {ex.Message}");
-        return "Сталася помилка при обробці відповіді сервера.";
+        _logger.LogError(exception, "Помилка polling");
+        return Task.CompletedTask;
     }
 }
 
-async Task HandlePollingErrorAsync(ITelegramBotClient botClient, Exception exception, CancellationToken cancellationToken)
-{
-    Console.WriteLine($"Помилка: {exception.Message}");
-    Console.WriteLine($"StackTrace: {exception.StackTrace}");
-}
+
+//async Task HandleUpdateAsync(ITelegramBotClient botClient, Update update, CancellationToken cancellationToken)
+//{
+//    try
+//    {
+//        if (update.Message is { } message)
+//        {
+//            switch (message.Type)
+//            {
+//                case MessageType.Text:
+//                    await HandleTextMessage(botClient, message, cancellationToken);
+//                    break;
+
+//                case MessageType.Location:
+//                    await HandleLocationMessage(botClient, message, cancellationToken);
+//                    break;
+//            }
+//        }
+//    }
+//    catch (Exception ex)
+//    {
+//        Console.WriteLine($"Помилка в обробці оновлення: {ex.Message}");
+//    }
+//}
+
+//async Task HandleTextMessage(ITelegramBotClient botClient, Message message, CancellationToken cancellationToken)
+//{
+//    switch (message.Text!.ToLower())
+//    {
+//        case "/start":
+//            await botClient.SendTextMessageAsync(
+//                chatId: message.Chat.Id,
+//                text: "Привіт! Я бот для отримання прогнозу погоди.\n" +
+//                      "Надішліть своє розташування:\n" +
+//                      "/weather - отримати прогноз погоди\n" +
+//                      "/help - допомога.",
+//                cancellationToken: cancellationToken
+//            );
+//            break;
+
+//        case "/weather":
+//            ReplyKeyboardMarkup keyboardMarkup = new(
+//                KeyboardButton.WithRequestLocation("Надіслати розташування"))
+//            {
+//                ResizeKeyboard = true
+//            };
+//            await botClient.SendTextMessageAsync(
+//                chatId: message.Chat.Id,
+//                text: "Надішліть свої геодані для отримання прогнозу погоди.",
+//                replyMarkup: keyboardMarkup,
+//                cancellationToken: cancellationToken
+//            );
+//            break;
+
+//        case "/help":
+//            await botClient.SendTextMessageAsync(
+//                chatId: message.Chat.Id,
+//                text: "Я бот для отримання прогнозу погоди за вашим розташуванням.\n" +
+//                      "Використовуйте команду /weather, щоб почати.",
+//                cancellationToken: cancellationToken
+//            );
+//            break;
+
+//        default:
+//            await botClient.SendTextMessageAsync(
+//                chatId: message.Chat.Id,
+//                text: "Невідома команда. Спробуйте /start або /help.",
+//                cancellationToken: cancellationToken
+//            );
+//            break;
+//    }
+//}
+
+//async Task HandleLocationMessage(ITelegramBotClient botClient, Message message, CancellationToken cancellationToken)
+//{
+//    if (message.Location is null)
+//        return;
+
+//    string weatherData = await GetWeatherForecast(message.Location.Latitude, message.Location.Longitude);
+//    await botClient.SendTextMessageAsync(
+//        chatId: message.Chat.Id,
+//        text: weatherData,
+//        cancellationToken: cancellationToken
+//    );
+//}
+
+//async Task<string> GetWeatherForecast(double lat, double lon)
+//{
+//    string apiKey = "92935eec08b5c63bb765efa3cd1ffaa1";
+//    string url = $"https://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={apiKey}&lang=uk&units=metric";
+
+//    using HttpClient client = new();
+//    HttpResponseMessage responseMessage = await client.GetAsync(url);
+
+//    if (!responseMessage.IsSuccessStatusCode)
+//        return "Не вдалося отримати прогноз погоди. Спробуйте пізніше.";
+
+//    string body = await responseMessage.Content.ReadAsStringAsync();
+
+//    try
+//    {
+//        var weather = JsonConvert.DeserializeObject<WeatherDetails>(body);
+
+//        if (weather is null)
+//            throw new Exception("Відповідь сервера порожня.");
+
+//        return $"Поточна погода:\n" +
+//               $"Температура: {weather.Main.Temp} °C\n" +
+//               $"Вологість: {weather.Main.Humidity}%\n" +
+//               $"Опис: {weather.Weather.FirstOrDefault()?.Description}";
+//    }
+//    catch (JsonException ex)
+//    {
+//        Console.WriteLine($"Помилка десеріалізації JSON: {ex.Message}");
+//        return "Сталася помилка при обробці відповіді сервера.";
+//    }
+//}
+
+//async Task HandlePollingErrorAsync(ITelegramBotClient botClient, Exception exception, CancellationToken cancellationToken)
+//{
+//    Console.WriteLine($"Помилка: {exception.Message}");
+//    Console.WriteLine($"StackTrace: {exception.StackTrace}");
+//}
 
 
 

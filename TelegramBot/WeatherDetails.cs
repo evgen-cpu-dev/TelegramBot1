@@ -21,6 +21,7 @@ namespace TelegramBot
         public int Humidity { get; set; }
     }
 
+
     class WeatherData
     {
         [JsonProperty("description")]
