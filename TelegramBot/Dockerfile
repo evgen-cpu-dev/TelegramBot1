@@ -16,8 +16,8 @@ WORKDIR /app
 ENV DOTNET_RUNNING_IN_CONTAINER=true
 
 COPY --from=build /app/publish .
-# Замініть TelegramBot.dll на реальну назву вашого вихідного .dll
-ENTRYPOINT ["dotnet", "TelegramBot.dll"]
 
+# Render передає PORT у змінні середовища; запускаємо на 0.0.0.0
+ENTRYPOINT ["sh", "-c", "exec dotnet TelegramBot.dll --urls http://0.0.0.0:${PORT:-8080}"]
 
 

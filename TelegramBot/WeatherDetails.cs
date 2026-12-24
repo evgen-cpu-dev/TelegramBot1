@@ -67,50 +67,9 @@ public class SysInfo
     [JsonProperty("country")]
     public string Country { get; set; } = string.Empty;
 
-    [JsonProperty("sunrise")]
-    public long Sunrise { get; set; }
-
-    [JsonProperty("sunset")]
-    public long Sunset { get; set; }
+    class WeatherData
+    {
+        [JsonProperty("description")]
+        public string Description { get; set; } = string.Empty;
+    }
 }
-
-public class WeatherItem
-{
-    [JsonProperty("main")]
-    public string Main { get; set; } = string.Empty;
-
-    [JsonProperty("description")]
-    public string Description { get; set; } = string.Empty;
-}
-
-//старий код
-//using Newtonsoft.Json;
-
-
-//namespace TelegramBot
-//{
-//    internal class WeatherDetails
-//    {
-//        [JsonProperty("main")]
-//        public MainData Main { get; set; } = new();
-
-//        [JsonProperty("weather")]
-//        public List<WeatherData> Weather { get; set; } = new();
-//    }
-
-//    class MainData
-//    {
-//        [JsonProperty("temp")]
-//        public double Temp { get; set; }
-
-//        [JsonProperty("humidity")]
-//        public int Humidity { get; set; }
-//    }
-
-
-//    class WeatherData
-//    {
-//        [JsonProperty("description")]
-//        public string Description { get; set; } = string.Empty;
-//    }
-//}
