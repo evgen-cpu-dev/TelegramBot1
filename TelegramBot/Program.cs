@@ -9,6 +9,7 @@ using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot;
+using System.Net;
 
 Console.OutputEncoding = Encoding.UTF8;
 
@@ -126,6 +127,7 @@ public class WeatherBotService : BackgroundService
                     text: "Надішліть свої геодані для отримання прогнозу погоди.",
                     replyMarkup: keyboardMarkup,
                     cancellationToken: cancellationToken
+                    //parseMode: ParseMode.Html
                 );
                 break;
 
@@ -157,8 +159,16 @@ public class WeatherBotService : BackgroundService
         await botClient.SendTextMessageAsync(
             chatId: message.Chat.Id,
             text: weatherData,
+            parseMode: ParseMode.Html,
             cancellationToken: cancellationToken
         );
+    //    await botClient.SendTextMessageAsync(
+    //    chatId: message.Chat.Id,
+    //    text: weatherData,
+    //    parseMode: ParseMode.Html,
+    //    cancellationToken: cancellationToken
+    //);
+
     }
 
     private async Task<string> GetWeatherForecast(double lat, double lon, CancellationToken cancellationToken)
@@ -180,6 +190,10 @@ public class WeatherBotService : BackgroundService
             if (weather is null)
                 throw new Exception("Відповідь сервера порожня.");
 
+            string sunrise = FormatUnixTime(weather.Sys.Sunrise, weather.Timezone);
+            string sunset = FormatUnixTime(weather.Sys.Sunset, weather.Timezone);
+            string advice = BuildWeatherAdvice(weather);
+
             string description = weather.Weather.FirstOrDefault()?.Description ?? "невідомо";
             description = char.ToUpper(description[0]) + description[1..];
 
@@ -191,22 +205,40 @@ public class WeatherBotService : BackgroundService
             int pressureMmHg = (int)Math.Round(weather.Main.Pressure * 0.75006);
 
             string windDir = GetWindDirection(weather.Wind.Deg);
+            string safeCity = WebUtility.HtmlEncode(city);
+            string safeCountry = WebUtility.HtmlEncode(country);
+            string safeDescription = WebUtility.HtmlEncode(description);
+            string safeAdvice = WebUtility.HtmlEncode(advice);
+
             string gustsText = weather.Wind.Gust.HasValue
-                ? $" *(пориви до {Math.Round(weather.Wind.Gust.Value, 1)} м/с)*"
+                ? $" <i>(пориви до {Math.Round(weather.Wind.Gust.Value, 1)} м/с)</i>"
                 : "";
 
-            string sunrise = FormatUnixTime(weather.Sys.Sunrise, weather.Timezone);
-            string sunset = FormatUnixTime(weather.Sys.Sunset, weather.Timezone);
-            string advice = BuildWeatherAdvice(weather);
-
             return
-                $"📍 **Погода: {city}{country}**\n" +
-                $"⛅️ {description}\n\n" +
-                $"🌡 **Температура:** {FormatSignedTemp(temp)} *(відчувається як {FormatSignedTemp(feelsLike)})*\n" +
-                $"💨 **Вітер:** {Math.Round(weather.Wind.Speed, 1)} м/с, {windDir}{gustsText}\n" +
-                $"💧 **Вологість:** {weather.Main.Humidity}% | 🧭 **Тиск:** {pressureMmHg} мм рт. ст.\n" +
-                $"🌅 **Схід / Захід:** {sunrise} / {sunset}\n\n" +
-                $"💡 *{advice}*";
+                $"📍 <b>Погода: {safeCity}{safeCountry}</b>\n" +
+                $"⛅️ {safeDescription}\n\n" +
+                $"🌡 <b>Температура:</b> {FormatSignedTemp(temp)} <i>(відчувається як {FormatSignedTemp(feelsLike)})</i>\n" +
+                $"💨 <b>Вітер:</b> {Math.Round(weather.Wind.Speed, 1)} м/с, {windDir}{gustsText}\n" +
+                $"💧 <b>Вологість:</b> {weather.Main.Humidity}% | 🧭 <b>Тиск:</b> {pressureMmHg} мм рт. ст.\n" +
+                $"🌅 <b>Схід / Захід:</b> {sunrise} / {sunset}\n\n" +
+                $"💡 <i>{safeAdvice}</i>";
+
+            //string gustsText = weather.Wind.Gust.HasValue
+            //    ? $" *(пориви до {Math.Round(weather.Wind.Gust.Value, 1)} м/с)*"
+            //    : "";
+
+            //string sunrise = FormatUnixTime(weather.Sys.Sunrise, weather.Timezone);
+            //string sunset = FormatUnixTime(weather.Sys.Sunset, weather.Timezone);
+            //string advice = BuildWeatherAdvice(weather);
+
+            //return
+            //    $"📍 **Погода: {city}{country}**\n" +
+            //    $"⛅️ {description}\n\n" +
+            //    $"🌡 **Температура:** {FormatSignedTemp(temp)} *(відчувається як {FormatSignedTemp(feelsLike)})*\n" +
+            //    $"💨 **Вітер:** {Math.Round(weather.Wind.Speed, 1)} м/с, {windDir}{gustsText}\n" +
+            //    $"💧 **Вологість:** {weather.Main.Humidity}% | 🧭 **Тиск:** {pressureMmHg} мм рт. ст.\n" +
+            //    $"🌅 **Схід / Захід:** {sunrise} / {sunset}\n\n" +
+            //    $"💡 *{advice}*";
         }
         catch (JsonException ex)
         {
