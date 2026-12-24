@@ -180,10 +180,33 @@ public class WeatherBotService : BackgroundService
             if (weather is null)
                 throw new Exception("Відповідь сервера порожня.");
 
-            return $"Поточна погода:\n" +
-                   $"Температура: {weather.Main.Temp} °C\n" +
-                   $"Вологість: {weather.Main.Humidity}%\n" +
-                   $"Опис: {weather.Weather.FirstOrDefault()?.Description}";
+            string description = weather.Weather.FirstOrDefault()?.Description ?? "невідомо";
+            description = char.ToUpper(description[0]) + description[1..];
+
+            string city = string.IsNullOrWhiteSpace(weather.Name) ? "Ваше розташування" : weather.Name;
+            string country = string.IsNullOrWhiteSpace(weather.Sys.Country) ? "" : $", {weather.Sys.Country}";
+
+            double temp = Math.Round(weather.Main.Temp, 1);
+            double feelsLike = Math.Round(weather.Main.FeelsLike, 1);
+            int pressureMmHg = (int)Math.Round(weather.Main.Pressure * 0.75006);
+
+            string windDir = GetWindDirection(weather.Wind.Deg);
+            string gustsText = weather.Wind.Gust.HasValue
+                ? $" *(пориви до {Math.Round(weather.Wind.Gust.Value, 1)} м/с)*"
+                : "";
+
+            string sunrise = FormatUnixTime(weather.Sys.Sunrise, weather.Timezone);
+            string sunset = FormatUnixTime(weather.Sys.Sunset, weather.Timezone);
+            string advice = BuildWeatherAdvice(weather);
+
+            return
+                $"📍 **Погода: {city}{country}**\n" +
+                $"⛅️ {description}\n\n" +
+                $"🌡 **Температура:** {FormatSignedTemp(temp)} *(відчувається як {FormatSignedTemp(feelsLike)})*\n" +
+                $"💨 **Вітер:** {Math.Round(weather.Wind.Speed, 1)} м/с, {windDir}{gustsText}\n" +
+                $"💧 **Вологість:** {weather.Main.Humidity}% | 🧭 **Тиск:** {pressureMmHg} мм рт. ст.\n" +
+                $"🌅 **Схід / Захід:** {sunrise} / {sunset}\n\n" +
+                $"💡 *{advice}*";
         }
         catch (JsonException ex)
         {
@@ -191,6 +214,38 @@ public class WeatherBotService : BackgroundService
             return "Сталася помилка при обробці відповіді сервера.";
         }
     }
+
+    private static string FormatSignedTemp(double temp) =>
+        temp > 0 ? $"+{temp:0.#}°C" : $"{temp:0.#}°C";
+
+    private static string FormatUnixTime(long unixSeconds, int timezoneOffsetSeconds) =>
+        DateTimeOffset.FromUnixTimeSeconds(unixSeconds + timezoneOffsetSeconds).ToString("HH:mm");
+
+    private static string GetWindDirection(int deg)
+    {
+        string[] dirs = ["Пн", "Пн-Сх", "Сх", "Пд-Сх", "Пд", "Пд-Зх", "Зх", "Пн-Зх"];
+        int index = (int)Math.Round(((deg % 360) / 45.0)) % 8;
+        return dirs[index];
+    }
+
+    private static string BuildWeatherAdvice(WeatherDetails weather)
+    {
+        string main = weather.Weather.FirstOrDefault()?.Main.ToLowerInvariant() ?? "";
+
+        if (main.Contains("rain") || main.Contains("drizzle"))
+            return "Візьміть парасольку або дощовик — можливі опади.";
+        if (weather.Wind.Speed >= 12)
+            return "Сильний вітер — уникайте паркування під деревами та легких конструкцій.";
+        if (weather.Visibility > 0 && weather.Visibility < 1000)
+            return "Густий туман і низька видимість — будьте уважні на дорозі.";
+        if (weather.Main.Temp <= 0 && main.Contains("snow"))
+            return "Сніг і мороз — вдягайтесь тепліше та обережно на слизькому покритті.";
+        if (weather.Main.FeelsLike < 5)
+            return "Прохолодно — краще обрати теплий верхній одяг або вітрівку.";
+
+        return "Комфортна погода, гарного дня.";
+    }
+
 
     private Task HandlePollingErrorAsync(ITelegramBotClient botClient, Exception exception, CancellationToken cancellationToken)
     {
