@@ -1,0 +1,10 @@
+**/.git
+**/.vs
+**/.vscode
+**/bin
+**/obj
+.env
+.env.*
+!.env.example
+Dockerfile*
+README.md

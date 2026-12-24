@@ -21,9 +21,11 @@ namespace TelegramBot
         public int Humidity { get; set; }
     }
 
+
     class WeatherData
     {
         [JsonProperty("description")]
         public string Description { get; set; } = string.Empty;
     }
 }
+
